@@ -1,0 +1,15 @@
+# Hand model downloaded automatically on first run (~8 MB)
+hand_landmarker.task
+hand_landmarker.task.part
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
