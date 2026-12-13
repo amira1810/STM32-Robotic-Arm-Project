@@ -1,47 +1,3 @@
-"""
-Hand gesture reader: webcam -> MediaPipe hand tracking -> commands for the robotic arm.
-
-The arm has 3 axes, each driven by ONE push button that toggles between two positions:
-    BASE    : right  <-> left
-    SHOULDER: up     <-> down
-    GRIPPER : open   <-> closed
-
-Gestures choose an explicit target position for each axis (same end positions
-as the buttons), so a gesture never "flips the wrong way" if a button was pressed
-before:
-
-    fist (0 fingers) -> GRIP_CLOSE
-    1 finger         -> ARM_UP
-    2 fingers        -> ARM_DOWN
-    3 fingers        -> BASE_LEFT
-    4 fingers        -> BASE_RIGHT
-    open hand (5)    -> GRIP_OPEN
-    no hand          -> STOP (arm stays where it is)
-
-It only sends when the command CHANGES, and only after the gesture has been
-stable for a few frames (so one bad frame does not trigger anything).
-
-Install (once):
-    pip install mediapipe opencv-python pyserial
-
-Run:
-    python hand_gestures.py                    # console only (test without the arm)
-    python hand_gestures.py --port COM5        # also send the commands to the STM32 (Windows)
-    python hand_gestures.py --port /dev/ttyACM0   # Linux / macOS
-    python hand_gestures.py --show             # show the camera window (press q to quit)
-    python hand_gestures.py --debug            # print the measured ratios (for tuning)
-    python hand_gestures.py --camera 1         # use another camera
-    python hand_gestures.py --no-thumb         # ignore the thumb (counts 0-4 only)
-
-Stop with Ctrl+C (or q in the camera window).
-
-The first run downloads the free Google hand model (about 8 MB) next to this script.
-
-BUTTON PRIORITY: this script only SENDS text lines like "ARM_UP\\n". The rule
-"buttons win over gestures" must be applied by the STM32 firmware (ignore the
-serial commands while a button is pressed or an axis is still moving).
-"""
-
 import argparse
 import math
 import os
@@ -50,7 +6,7 @@ import time
 import urllib.request
 
 # ----------------------------------------------------------------------------
-# SETTINGS - edit these
+# SETTINGS 
 # ----------------------------------------------------------------------------
 
 # finger count -> command name (one command per end position of the 3 axes)
