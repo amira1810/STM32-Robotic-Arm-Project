@@ -197,7 +197,7 @@ def main():
 
     ser = open_serial(args.port)
 
-    cap = cv2.VideoCapture(args.camera)
+    cap = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)
     if not cap.isOpened():
         sys.exit(f"Cannot open camera {args.camera}. Try --camera 1, and close other apps using the camera.")
 
