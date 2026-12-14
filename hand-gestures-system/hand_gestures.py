@@ -163,6 +163,40 @@ def ensure_model():
         )
 
 
+CAMERA_TIMEOUT = 10  # seconds to wait for one camera backend before trying the next
+
+
+def open_camera(index):
+    """Open the webcam without hanging forever.
+    On Windows, try DirectShow first (MSMF often blocks), then MSMF, then auto.
+    Each attempt runs in a thread so a stuck driver cannot freeze the script."""
+    import threading
+    import cv2
+
+    if sys.platform.startswith("win"):
+        backends = [("DSHOW", cv2.CAP_DSHOW), ("MSMF", cv2.CAP_MSMF), ("AUTO", cv2.CAP_ANY)]
+    else:
+        backends = [("AUTO", cv2.CAP_ANY)]
+
+    for name, backend in backends:
+        print(f"Opening camera {index} with {name}...", flush=True)
+        box = {}
+        t = threading.Thread(target=lambda: box.update(cap=cv2.VideoCapture(index, backend)), daemon=True)
+        t.start()
+        t.join(CAMERA_TIMEOUT)
+        if t.is_alive():
+            print(f"  {name}: still blocked after {CAMERA_TIMEOUT} s, trying the next one.")
+            continue
+        cap = box["cap"]
+        if cap.isOpened() and cap.read()[0]:
+            print(f"  {name}: camera OK.")
+            return cap
+        print(f"  {name}: could not read an image.")
+        cap.release()
+
+    return None
+
+
 def label_fingers(n, names):
     if n == 0:
         return "fist"
@@ -184,6 +218,7 @@ def main():
     from mediapipe.tasks import python as mp_python
     from mediapipe.tasks.python import vision
 
+    print("Loading the hand model...", flush=True)
     ensure_model()
     options = vision.HandLandmarkerOptions(
         base_options=mp_python.BaseOptions(model_asset_path=MODEL_PATH),
@@ -195,11 +230,19 @@ def main():
     )
     landmarker = vision.HandLandmarker.create_from_options(options)
 
-    ser = open_serial(args.port)
+    print("Hand model loaded.", flush=True)
 
-    cap = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)
-    if not cap.isOpened():
-        sys.exit(f"Cannot open camera {args.camera}. Try --camera 1, and close other apps using the camera.")
+    try:
+        cap = open_camera(args.camera)
+    except KeyboardInterrupt:
+        cap = None
+        print("\nStopped while opening the camera.")
+    if cap is None:
+        landmarker.close()
+        sys.exit(f"Cannot open camera {args.camera}. Try --camera 1, close Teams/Zoom/Camera, "
+                 "and check Windows Settings > Privacy > Camera.")
+
+    ser = open_serial(args.port)
 
     stabilizer = CommandStabilizer()
     last_ts = 0
