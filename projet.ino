@@ -1,13 +1,4 @@
 
-/*
-  BRAS ROBOTIQUE - STM32F411 BLACK PILL
-
-  BASE + EPAULE + PINCE
-  HC-SR04 + BUZZER + LCD I2C
-
-  NON-BLOCKING VERSION
-*/
-
 // ==================================================
 //                  LIBRARIES
 // ==================================================
@@ -64,11 +55,16 @@ const unsigned long timeoutEcho = 3000;
 // LCD refresh interval
 const unsigned long intervalleLCD = 150;
 
+// Arret d'urgence (commande ESTOP du PC)
+bool arretUrgence = false;
+
 // ==================================================
 //                  SERVO STRUCTURE
 // ==================================================
 
 struct Axe {
+
+    const char *nom;
 
     uint8_t pinServo;
     uint8_t pinBouton;
@@ -91,6 +87,10 @@ struct Axe {
     unsigned long dernierChangement;
     unsigned long dernierPas;
 
+    // Liaison PC
+    unsigned long dernierAppuiBouton;
+    bool parBouton;
+
     void initialiser() {
 
         pinMode(pinBouton, INPUT_PULLUP);
@@ -105,6 +105,60 @@ struct Axe {
 
         dernierChangement = 0;
         dernierPas = 0;
+
+        dernierAppuiBouton = 0;
+        parBouton = false;
+    }
+
+    // Nouvelle cible (bouton ou PC) + message @MOVE pour la plateforme
+    void allerVers(int nouvelleCible, bool depuisBouton) {
+
+        if (!servo.attached()) {
+
+            servo.attach(pinServo);
+            servo.write(angle);
+        }
+
+        parBouton = depuisBouton;
+
+        // garde la bascule du bouton synchronisee
+        if (nouvelleCible == angle1) {
+            prochain1 = false;
+        } else if (nouvelleCible == angle2) {
+            prochain1 = true;
+        }
+
+        cible = nouvelleCible;
+
+        if (angle == cible) {
+
+            Serial.print("@DONE ");
+            Serial.print(nom);
+            Serial.print(' ');
+            Serial.println(angle);
+            return;
+        }
+
+        Serial.print("@MOVE ");
+        Serial.print(nom);
+        Serial.print(' ');
+        Serial.print(angle);
+        Serial.print(' ');
+        Serial.print(cible);
+        Serial.println(depuisBouton ? " BTN" : " PC");
+    }
+
+    void arreter() {
+
+        if (angle != cible) {
+
+            cible = angle;
+
+            Serial.print("@DONE ");
+            Serial.print(nom);
+            Serial.print(' ');
+            Serial.println(angle);
+        }
     }
 
     void mettreAJour(unsigned long maintenant) {
@@ -124,18 +178,19 @@ struct Axe {
 
             etatStable = lecture;
 
-            // Button pressed
-            if (etatStable == LOW) {
+            // Button pressed (ignore pendant l'arret d'urgence)
+            if (etatStable == LOW && !arretUrgence) {
 
-                cible = prochain1 ? angle1 : angle2;
+                int nouvelleCible = prochain1 ? angle1 : angle2;
 
-                prochain1 = !prochain1;
+                dernierAppuiBouton = maintenant;
 
-                if (!servo.attached()) {
+                Serial.print("@BTN ");
+                Serial.print(nom);
+                Serial.print(' ');
+                Serial.println(nouvelleCible);
 
-                    servo.attach(pinServo);
-                    servo.write(angle);
-                }
+                allerVers(nouvelleCible, true);
             }
         }
 
@@ -148,6 +203,16 @@ struct Axe {
             angle += (cible > angle) ? 1 : -1;
 
             servo.write(angle);
+
+            if (angle == cible) {
+
+                parBouton = false;
+
+                Serial.print("@DONE ");
+                Serial.print(nom);
+                Serial.print(' ');
+                Serial.println(angle);
+            }
         }
     }
 
@@ -171,12 +236,15 @@ Axe pince;
 
 void configurer(
     Axe &a,
+    const char *nom,
     uint8_t pinServo,
     uint8_t pinBouton,
     int angle1,
     int angle2,
     unsigned long intervalle
 ) {
+
+    a.nom = nom;
 
     a.pinServo = pinServo;
     a.pinBouton = pinBouton;
@@ -266,11 +334,16 @@ void afficherLCD() {
 
     } else {
 
+        // %f ne marche pas avec snprintf sur STM32 (chaine vide) :
+        // on affiche la distance avec des entiers.
+        int dixiemes = (int)(distanceActuelle * 10.0f + 0.5f);
+
         snprintf(
             ligne2,
             sizeof(ligne2),
-            "D:%.1fcm B:%s",
-            distanceActuelle,
+            "D:%d.%dcm B:%s",
+            dixiemes / 10,
+            dixiemes % 10,
             buzzerActif ? "ON" : "OFF"
         );
     }
@@ -372,6 +445,11 @@ void majDetection(unsigned long maintenant) {
 
                 Serial.println(nombreConteneurs);
 
+                Serial.print("@CONT ");
+                Serial.print(nombreConteneurs);
+                Serial.print(' ');
+                Serial.println(LIMITE_CONTENEURS);
+
                 Serial.print("PROGRESS: ");
 
                 Serial.print(nombreConteneurs);
@@ -383,6 +461,8 @@ void majDetection(unsigned long maintenant) {
                 if (nombreConteneurs == LIMITE_CONTENEURS) {
 
                     Serial.println("LIMIT REACHED!");
+
+                    Serial.println("@FULL");
 
                     Serial.println("COUNTING COMPLETED.");
                 }
@@ -407,6 +487,11 @@ void majDetection(unsigned long maintenant) {
 
         // Re-arm detection after object leaves
         if (compteurAbsent >= 3) {
+
+            if (objetDetecte) {
+
+                Serial.println("@CLEAR");
+            }
 
             objetDetecte = false;
         }
@@ -433,6 +518,161 @@ void majBuzzer(unsigned long maintenant) {
         PIN_BUZZER,
         buzzerActif ? HIGH : LOW
     );
+}
+
+// ==================================================
+//            LIAISON SERIE AVEC LE PC
+// ==================================================
+
+// Les boutons sont prioritaires : commandes du PC ignorees pendant 2 s
+const unsigned long LOCKOUT_PC_MS = 2000;
+
+unsigned long dernierEnvoiPos = 0;
+
+void envoyerPositions() {
+
+    Serial.print("@POS ");
+    Serial.print(base.angle);
+    Serial.print(' ');
+    Serial.print(epaule.angle);
+    Serial.print(' ');
+    Serial.println(pince.angle);
+}
+
+void envoyerEtat() {
+
+    Serial.print("@STATE ");
+    Serial.print(base.angle);
+    Serial.print(' ');
+    Serial.print(epaule.angle);
+    Serial.print(' ');
+    Serial.print(pince.angle);
+    Serial.print(' ');
+    Serial.print(nombreConteneurs);
+    Serial.print(' ');
+    Serial.print(LIMITE_CONTENEURS);
+    Serial.print(' ');
+    Serial.println(arretUrgence ? 1 : 0);
+}
+
+bool boutonRecent(Axe &a, unsigned long maintenant) {
+
+    if (a.dernierAppuiBouton != 0 &&
+        maintenant - a.dernierAppuiBouton < LOCKOUT_PC_MS) {
+        return true;
+    }
+
+    return a.parBouton && a.enMouvement();
+}
+
+void repondre(const char *type, const char *cmd) {
+
+    Serial.print(type);
+    Serial.print(' ');
+    Serial.println(cmd);
+}
+
+void traiterCommande(const char *cmd, unsigned long maintenant) {
+
+    if (strcmp(cmd, "PING") == 0)   { Serial.println("@PONG"); return; }
+    if (strcmp(cmd, "STATUS") == 0) { envoyerEtat(); return; }
+
+    if (strcmp(cmd, "ESTOP") == 0) {
+        arretUrgence = true;
+        base.arreter();
+        epaule.arreter();
+        pince.arreter();
+        Serial.println("@ESTOP");
+        return;
+    }
+
+    if (strcmp(cmd, "RESUME") == 0) {
+        arretUrgence = false;
+        Serial.println("@RESUME");
+        return;
+    }
+
+    if (strcmp(cmd, "RESET") == 0) {
+        nombreConteneurs = 0;
+        objetDetecte = false;
+        compteurPresent = 0;
+        affichageForce = true;
+        Serial.println("@RESET");
+        return;
+    }
+
+    bool connue =
+        strcmp(cmd, "BASE_RIGHT") == 0 || strcmp(cmd, "BASE_LEFT") == 0 ||
+        strcmp(cmd, "ARM_UP") == 0     || strcmp(cmd, "ARM_DOWN") == 0 ||
+        strcmp(cmd, "GRIP_OPEN") == 0  || strcmp(cmd, "GRIP_CLOSE") == 0 ||
+        strcmp(cmd, "STOP") == 0;
+
+    if (!connue) {
+        repondre("@ERR", cmd);
+        return;
+    }
+
+    if (arretUrgence ||
+        boutonRecent(base, maintenant) ||
+        boutonRecent(epaule, maintenant) ||
+        boutonRecent(pince, maintenant)) {
+        repondre("@LOCK", cmd);
+        return;
+    }
+
+    if      (strcmp(cmd, "BASE_RIGHT") == 0) base.allerVers(baseDroite, false);
+    else if (strcmp(cmd, "BASE_LEFT")  == 0) base.allerVers(baseGauche, false);
+    else if (strcmp(cmd, "ARM_UP")     == 0) epaule.allerVers(epauleHaute, false);
+    else if (strcmp(cmd, "ARM_DOWN")   == 0) epaule.allerVers(epauleBasse, false);
+    else if (strcmp(cmd, "GRIP_OPEN")  == 0) pince.allerVers(pinceOuverte, false);
+    else if (strcmp(cmd, "GRIP_CLOSE") == 0) pince.allerVers(pinceFermee, false);
+    else {
+        // STOP : seulement les mouvements lances par le PC
+        if (!base.parBouton) base.arreter();
+        if (!epaule.parBouton) epaule.arreter();
+        if (!pince.parBouton) pince.arreter();
+    }
+
+    repondre("@ACK", cmd);
+}
+
+// Lecture non bloquante : on ne lit que ce qui est deja arrive
+void lireSerie(unsigned long maintenant) {
+
+    static char tampon[24];
+    static uint8_t n = 0;
+
+    while (Serial.available() > 0) {
+
+        char c = Serial.read();
+
+        if (c == '\r') {
+            continue;
+        }
+
+        if (c == '\n') {
+
+            tampon[n] = '\0';
+
+            if (n > 0) {
+                traiterCommande(tampon, maintenant);
+            }
+
+            n = 0;
+
+        } else if (n < sizeof(tampon) - 1) {
+
+            if (c >= 'a' && c <= 'z') {
+                c = c - 'a' + 'A';
+            }
+
+            tampon[n++] = c;
+
+        } else {
+
+            n = 0;   // ligne trop longue : jetee
+        }
+    }
 }
 
 // ==================================================
@@ -473,6 +713,7 @@ void setup() {
     // Configure servos
     configurer(
         base,
+        "BASE",
         PA2,
         PB12,
         baseDroite,
@@ -482,6 +723,7 @@ void setup() {
 
     configurer(
         epaule,
+        "EPAULE",
         PA3,
         PB13,
         epauleHaute,
@@ -491,6 +733,7 @@ void setup() {
 
     configurer(
         pince,
+        "PINCE",
         PA1,
         PB14,
         pinceOuverte,
@@ -512,6 +755,11 @@ void setup() {
 
     Serial.println("SYSTEM READY!");
 
+    Serial.print("@READY ");
+    Serial.println(LIMITE_CONTENEURS);
+
+    envoyerEtat();
+
     Serial.println("==========================");
 
     afficherLCD();
@@ -524,6 +772,12 @@ void setup() {
 void loop() {
 
     unsigned long maintenant = millis();
+
+    // ==============================================
+    //            COMMANDES DU PC (SERIE)
+    // ==============================================
+
+    lireSerie(maintenant);
 
     // ==============================================
     //              BUTTONS AND SERVOS
@@ -560,6 +814,13 @@ void loop() {
         PIN_LED,
         bouge ? LOW : HIGH
     );
+
+    // Angles pour la vue 3D : 10 fois par seconde pendant un mouvement
+    if (bouge && millis() - dernierEnvoiPos >= 100) {
+
+        dernierEnvoiPos = millis();
+        envoyerPositions();
+    }
 
     // ==============================================
     //                 LCD REFRESH
